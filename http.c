@@ -3895,13 +3895,16 @@ prefix_suffix_match(const char *pattern, const char *name, int ignorecase)
 			return *name == '\0';
 
 		case '*':
-			while (*name != '\0') {
-				if (prefix_suffix_match(pattern, name,
-					ignorecase))
+			/* Shell glob: '*' matches any span, including empty.
+			 * Try the rest of the pattern at every offset, including
+			 * the end of the name, so a trailing '*' can succeed. */
+			for (;;) {
+				if (prefix_suffix_match(pattern, name, ignorecase))
 					return (1);
+				if (*name == '\0')
+					return (0);
 				++name;
 			}
-			return (0);
 		default:
 			if (c != *name) {
 				if (!ignorecase ||

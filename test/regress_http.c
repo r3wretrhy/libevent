@@ -2137,6 +2137,86 @@ http_virtual_host_test(void *arg)
 		evhttp_free(http);
 }
 
+static void
+http_vhost_tag_cb(struct evhttp_request *req, void *arg)
+{
+	struct evbuffer *evb = evbuffer_new();
+
+	evbuffer_add_printf(evb, "%s", (const char *)arg);
+	evhttp_send_reply(req, HTTP_OK, "OK", evb);
+	evbuffer_free(evb);
+}
+
+/* A trailing '*' used to fail open: the matcher never tried the rest of
+ * the pattern once the hostname was exhausted, so 'img*' missed 'img' and
+ * a catch-all '*' missed every host. */
+static void
+http_vhost_glob_test(void *arg)
+{
+	struct basic_test_data *data = arg;
+	ev_uint16_t port = 0;
+	struct evhttp_connection *evcon = NULL;
+	struct evhttp_request *req = NULL;
+	struct evhttp *img = NULL, *star = NULL, *parent = NULL, *child = NULL;
+	struct evhttp *http = http_setup(&port, data->base, 0);
+
+	exit_base = data->base;
+
+	img = evhttp_new(NULL);
+	star = evhttp_new(NULL);
+	parent = evhttp_new(NULL);
+	child = evhttp_new(NULL);
+	tt_assert(img && star && parent && child);
+
+	evhttp_set_cb(img, "/x", http_vhost_tag_cb, (void *)"img");
+	evhttp_set_cb(star, "/x", http_vhost_tag_cb, (void *)"star");
+	evhttp_set_cb(parent, "/x", http_vhost_tag_cb, (void *)"parent");
+	evhttp_set_cb(child, "/x", http_vhost_tag_cb, (void *)"child");
+
+	/* More specific patterns must be registered before '*'. */
+	tt_assert(evhttp_add_virtual_host(http, "img*", img) == 0);
+	tt_assert(evhttp_add_virtual_host(http, "*.example.com", parent) == 0);
+	tt_assert(evhttp_add_virtual_host(parent, "foo.example.com", child) == 0);
+	tt_assert(evhttp_add_virtual_host(http, "*", star) == 0);
+
+	evcon = evhttp_connection_base_new(data->base, NULL, "127.0.0.1", port);
+	tt_assert(evcon);
+
+#define VHOST_EXPECT(host, body) do {					\
+	test_ok = 0;							\
+	req = evhttp_request_new(http_request_done, (void *)(body));	\
+	tt_assert(req);							\
+	tt_assert(evhttp_add_header(evhttp_request_get_output_headers(req),\
+	    "Host", (host)) == 0);					\
+	tt_assert(evhttp_make_request(evcon, req, EVHTTP_REQ_GET, "/x") == 0);\
+	event_base_dispatch(data->base);				\
+	tt_int_op(test_ok, ==, 1);					\
+} while (0)
+
+	/* Trailing '*' matches the empty span and a non-empty tail. */
+	VHOST_EXPECT("img", "img");
+	VHOST_EXPECT("imgXYZ", "img");
+	VHOST_EXPECT("IMG", "img");
+	/* Not a prefix of 'img', so the catch-all handles it. */
+	VHOST_EXPECT("im", "star");
+	VHOST_EXPECT("other.host", "star");
+	/* '*' does not swallow the dot required by '*.example.com'. */
+	VHOST_EXPECT("example.com", "star");
+	VHOST_EXPECT("bar.example.com", "parent");
+	VHOST_EXPECT("a.b.example.com", "parent");
+	/* Child pattern is preferred once the parent glob matches. */
+	VHOST_EXPECT("foo.example.com", "child");
+	VHOST_EXPECT("Foo.Example.COM", "child");
+
+#undef VHOST_EXPECT
+
+ end:
+	if (evcon)
+		evhttp_connection_free(evcon);
+	if (http)
+		evhttp_free(http);
+}
+
 /* test date header and content length */
 
 static void
@@ -6189,6 +6269,7 @@ struct testcase_t http_testcases[] = {
 	HTTP_RET_N(cancel_by_host_ns_timeout_inactive_server, cancel, TT_NO_LOGS, BY_HOST | NO_NS | NS_TIMEOUT | INACTIVE_SERVER),
 
 	HTTP(virtual_host),
+	HTTP(vhost_glob),
 #ifndef _WIN32
 	HTTP_OPT(unix_socket, SKIP_UNDER_ANDROID),
 	HTTP_OPT(unix_socket_preexist, SKIP_UNDER_ANDROID),
